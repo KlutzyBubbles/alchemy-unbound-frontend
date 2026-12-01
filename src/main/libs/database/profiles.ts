@@ -18,8 +18,12 @@ export async function switchProfile(profile: string, info: DatabaseData) {
     await save();
     logger.debug('Saved');
     if (profile === 'custom') {
-        await getUserDetails(true);
-        logger.debug('User details done');
+        try {
+            await getUserDetails(true);
+            logger.debug('User details done');
+        } catch (err) {
+            logger.error('User details failed, probably no server');
+        }
     }
 }
 

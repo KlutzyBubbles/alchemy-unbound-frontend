@@ -516,6 +516,7 @@ async function initializeDatabase(override?: DatabaseData): Promise<void> {
         if (infoVar.type === 'custom') {
             logger.silly('Type custom');
             data = [];
+            setDatabaseInfo(infoVar);
         } else {
             logger.silly('Type other');
             data = structuredClone(baseData) as RecipeRecord[];
