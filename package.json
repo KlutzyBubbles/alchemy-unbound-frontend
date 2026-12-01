@@ -1,7 +1,7 @@
 {
   "name": "alchemy-unbound",
   "productName": "alchemy-unbound",
-  "version": "0.2.13",
+  "version": "0.2.14",
   "description": "Alchemy Unbound frontend application",
   "main": ".webpack/main",
   "scripts": {
@@ -37,7 +37,7 @@
     "copy-webpack-plugin": "^12.0.2",
     "css-loader": "^6.10.0",
     "electron": "^29.1.0",
-    "electron-devtools-assembler": "^1.2.0",
+    "electron-devtools-installer": "^4.0.0",
     "eslint": "^8.57.0",
     "eslint-import-resolver-typescript": "^3.6.1",
     "eslint-plugin-import": "^2.29.1",

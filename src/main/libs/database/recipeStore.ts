@@ -24,6 +24,7 @@ let info: DatabaseData = {
     type: 'base'
 };
 let loadedVersion: number = FileVersionError.NOT_LOADED;
+let databaseLoadPromise: Promise<void> | undefined;
 let databaseOrder = 0;
 
 export function getDatabaseVersion(): number {
@@ -43,7 +44,7 @@ export function setServerVersion(version: number) {
 
 export async function getDatabaseInfo() {
     logger.silly('getDatabaseInfo', info, loadedVersion);
-    if (loadedVersion === FileVersionError.NOT_LOADED) {
+    if (databaseLoadPromise !== undefined || loadedVersion === FileVersionError.NOT_LOADED) {
         await createDatabase();
     }
     return info;
@@ -202,6 +203,12 @@ export async function fillWithBase(loaded: Compressed): Promise<RecipeRecord[]> 
             } else {
                 newData.push(matchedItem);
             }
+            if (baseItem.a === '' && baseItem.b === '' && baseItem.discovered) {
+                newData[newData.length - 1] = {
+                    ...newData[newData.length - 1],
+                    discovered: 1
+                };
+            }
         }
     }
     for (const tempItem of tempData) {
@@ -317,93 +324,144 @@ async function loadData(override?: DatabaseData): Promise<RecipeRecord[]> {
         logger.silly('Loading from working', working);
         const newPath = `${getFolder()}database/${working}.json`;
         const oldPath = getFolder() + await getWorkingDatabase() + '.json';
-        let raw = undefined;
+        let parsed: unknown;
+        let loadedFromOldPath = false;
         try {
-            raw = JSON.parse(await fs.readFile(newPath, 'utf-8'));
+            parsed = JSON.parse(await fs.readFile(newPath, 'utf-8'));
         } catch (e) {
-            loadedVersion = FileVersionError.ERROR;
-            serverVersion = LATEST_SERVER_VERSION;
             if (e.code === 'ENOENT') {
                 logger.info('No database file found, trying old location');
-                raw = JSON.parse(await fs.readFile(oldPath, 'utf-8'));
-                await verifyFolder('database');
-                await fs.rename(oldPath, newPath);
+                try {
+                    parsed = JSON.parse(await fs.readFile(oldPath, 'utf-8'));
+                    loadedFromOldPath = true;
+                } catch (oldError) {
+                    if (oldError.code === 'ENOENT') {
+                        logger.info('No database file found, returning blank data');
+                        loadedVersion = FileVersionError.DEFAULTS;
+                        serverVersion = LATEST_SERVER_VERSION;
+                        return [];
+                    }
+                    throw oldError;
+                }
             } else {
                 throw e;
             }
         }
-        if (raw === undefined) {
-            throw new Error('Raw turned out to be undefined');
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Database file does not contain a valid object');
         }
-        serverVersion = raw.server;
-        if (serverVersion === undefined) {
-            serverVersion = 1;
+        const raw = parsed as Record<string, unknown>;
+        if (!hasProp(raw, 'version') || !hasProp(raw, 'data')) {
+            throw new Error('Database file is missing required fields');
         }
-        if (raw.version !== undefined) {
-            loadedVersion = raw.version;
-        } else {
-            loadedVersion = FileVersionError.NO_VERSION;
+        const version = raw.version;
+        if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > DATABASE_VERISON) {
+            throw new Error(`Unsupported database version '${version}'`);
         }
-        logger.silly('raw', raw.version);
-        let workingVersion = raw.version;
-        let workingData = raw.data;
+        const loadedServerVersion = raw.server ?? 1;
+        if (typeof loadedServerVersion !== 'number' || !Number.isInteger(loadedServerVersion) || loadedServerVersion < 1) {
+            throw new Error(`Invalid database server version '${raw.server}'`);
+        }
+        serverVersion = loadedServerVersion;
+        logger.silly('raw', version);
+        let workingVersion = version;
+        let workingData: unknown = raw.data;
         let foundInfo: DatabaseData = {
             type: 'base'
         };
         if (raw.info !== undefined) {
             logger.silly('raw info good', raw.info);
+            if (raw.info === null || typeof raw.info !== 'object' || Array.isArray(raw.info)) {
+                throw new Error('Database info must be an object');
+            }
+            const rawInfo = raw.info as Record<string, unknown>;
+            const type = rawInfo.type ?? 'base';
+            const expires = rawInfo.expires;
+            if (typeof type !== 'string' || !['base', 'daily', 'weekly', 'custom'].includes(type)) {
+                throw new Error(`Invalid database type '${type}'`);
+            }
+            if (expires !== undefined && typeof expires !== 'number') {
+                throw new Error('Invalid database expiry');
+            }
             foundInfo = {
-                type: raw.info.type ?? 'base',
-                expires: raw.info.expires
+                type: type as DatabaseData['type'],
+                expires: typeof expires === 'number' ? expires : undefined
             };
         }
         logger.silly('Setting info', info, foundInfo, raw.info);
-        info = foundInfo;
         const workingInfo = override === undefined ? foundInfo : override;
         if (workingVersion === 1) {
+            if (!Array.isArray(workingData)) {
+                throw new Error('Version 1 database data must be an array');
+            }
             logger.info('Found v1, migrating...');
-            workingData = databaseV1toV2(workingData);
+            workingData = databaseV1toV2(workingData as Record<string, unknown>[]);
             workingVersion = 2;
         }
         if (workingVersion === 2) {
             logger.info('Found v2, migrating...');
-            workingData = await databaseV2toV3(workingData);
+            workingData = await databaseV2toV3(workingData as Compressed);
             workingVersion = 3;
         }
         if (workingVersion === 3) {
             logger.info('Found v3, migrating...');
-            workingData = await databaseV3toV4(workingData);
+            workingData = await databaseV3toV4(workingData as Compressed);
             workingVersion = 4;
         }
         if (workingVersion === 4) {
             logger.info('Found v4, loading...');
+            let loadedData: RecipeRecord[];
             if (workingInfo.type === 'custom') {
-                return await checkLanguages(await noFill(workingData), true);
+                loadedData = await checkLanguages(await noFill(workingData as Compressed), true);
             } else {
-                return await checkLanguages(await fillWithBase(workingData));
+                loadedData = await checkLanguages(await fillWithBase(workingData as Compressed));
             }
+            if (!Array.isArray(loadedData)) {
+                throw new Error('Loaded database data is not an array');
+            }
+            if (loadedFromOldPath) {
+                await verifyFolder('database');
+                await fs.rename(oldPath, newPath);
+            }
+            info = foundInfo;
+            loadedVersion = version;
+            return loadedData;
         } else {
             loadedVersion = FileVersionError.UNKOWN_VERSION;
             serverVersion = LATEST_SERVER_VERSION;
-            logger.error(`Failed to load database because of unknown version '${raw.version}', has this been altered?`);
-            throw(Error(`Failed to load database because of unknown version '${raw.version}', has this been altered?`));
+            logger.error(`Failed to load database because of unknown version '${version}', has this been altered?`);
+            throw(Error(`Failed to load database because of unknown version '${version}', has this been altered?`));
         }
     } catch (e) {
         serverVersion = LATEST_SERVER_VERSION;
-        if (e.code === 'ENOENT') {
-            logger.info('No database file found, returning blank data');
-            loadedVersion = FileVersionError.DEFAULTS;
-            return [];
-        } else {
-            logger.error(`Failed to read database file with error ${e.code}`);
-            loadedVersion = FileVersionError.ERROR;
-            throw e;
-        }
+        logger.error(`Failed to read database file with error ${e.code}`, e);
+        loadedVersion = FileVersionError.ERROR;
+        throw e;
     }
 }
 
 export async function createDatabase(override?: DatabaseData): Promise<void> {
+    while (databaseLoadPromise !== undefined) {
+        await databaseLoadPromise;
+        if (override === undefined) {
+            return;
+        }
+    }
+
+    const loadPromise = initializeDatabase(override);
+    databaseLoadPromise = loadPromise;
+    try {
+        await loadPromise;
+    } finally {
+        if (databaseLoadPromise === loadPromise) {
+            databaseLoadPromise = undefined;
+        }
+    }
+}
+
+async function initializeDatabase(override?: DatabaseData): Promise<void> {
     logger.silly('createDatabase()', override, loadedVersion);
+    let loadFailed = false;
     try {
         // // PRERELEASE --------------------------
         // await verifyFolder();
@@ -427,7 +485,6 @@ export async function createDatabase(override?: DatabaseData): Promise<void> {
         try {
             JSON.parse(await fs.readFile(getFolder() + 'prerelease.json', 'utf-8'));
             logger.info('Found a prerelease file, time to reset!');
-            await fs.rm(`${getFolder()}database/`, { recursive: true, force: true });
             data = await loadData();
             await resetAndBackup('prelease_');
             try {
@@ -449,9 +506,11 @@ export async function createDatabase(override?: DatabaseData): Promise<void> {
     } catch(e) {
         loadedVersion = FileVersionError.ERROR;
         serverVersion = LATEST_SERVER_VERSION;
+        data = [];
+        loadFailed = true;
         logger.error(`Failed to load database '${e.message}'`);
     }
-    if (data.length === 0) {
+    if (!loadFailed && data.length === 0) {
         logger.silly('Type check', override, info);
         const infoVar = override === undefined ? info : override;
         if (infoVar.type === 'custom') {
@@ -650,6 +709,9 @@ export async function getRecipesForLanguage(result: string, language: Language):
 
 export async function getAllRecipes(): Promise<Recipe[]> {
     logger.silly('getAllRecipes');
+    if (databaseLoadPromise !== undefined || loadedVersion === FileVersionError.NOT_LOADED) {
+        await createDatabase();
+    }
     const formatted = [];
     for (const recipe of data) {
         const temp = traverseAndFill(recipe);

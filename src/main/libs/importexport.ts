@@ -5,7 +5,7 @@ import { hasProp } from '../../common/utils';
 import { getHintSaveFormat, loadHintV1, setHintRaw } from './hints';
 import { checkLanguages, databaseV1toV2, databaseV2toV3, databaseV3toV4, fillWithBase, getDatabaseInfo, getDatabaseSaveFormat, setDataRaw, setDatabaseInfo, setServerVersion } from './database/recipeStore';
 import { LATEST_SERVER_VERSION } from '../../common/types';
-import { DatabaseData } from '../../common/types/saveFormat';
+import { DatabaseData, RecipeRecord } from '../../common/types/saveFormat';
 
 const EXPORT_VERSION = 1;
 
@@ -69,7 +69,7 @@ export async function importFile(): Promise<boolean> {
             logger.error('Failed to translate imported database to JSON');
             throw new Error('Imported database version isnt supported');
         }
-        if (version < 1) {
+        if (!Number.isInteger(version) || version < 1 || version > 4) {
             throw new Error('Database version isnt supported');
         }
         let tempServerVersion = -1;
@@ -83,7 +83,6 @@ export async function importFile(): Promise<boolean> {
         if (tempServerVersion < 1) {
             throw new Error('Database server version isnt supported');
         }
-        setServerVersion(tempServerVersion);
         let foundInfo: DatabaseData = {
             type: 'base'
         };
@@ -97,11 +96,12 @@ export async function importFile(): Promise<boolean> {
         if (foundInfo.type !== 'base'/* && (foundInfo.type as DatabaseType) !== 'custom'*/) {
             throw new Error('Info type must be of type base');
         }
-        let workingVersion = database.version;
+        let workingVersion = version;
         const v1db = database.data;
         let v2db = database.data;
         let v3db = database.data;
         let v4db = database.data;
+        let importedData: RecipeRecord[];
         logger.silly('rawDb', database);
         if (workingVersion === 1) {
             try {
@@ -138,11 +138,10 @@ export async function importFile(): Promise<boolean> {
             try {
                 logger.info('Found v4, importing...');
                 logger.silly(v4db);
-                setDatabaseInfo(foundInfo);
                 // if (foundInfo.type === 'custom') {
                 //     await setDataRaw(await noFill(v4db));
                 // } else {
-                await setDataRaw(await checkLanguages(await fillWithBase(v4db)));
+                importedData = await checkLanguages(await fillWithBase(v4db));
                 // }
             } catch (e) {
                 logger.error('Database import error', e);
@@ -165,19 +164,23 @@ export async function importFile(): Promise<boolean> {
             logger.error('Failed to translate imported hint to JSON');
             throw new Error('Imported hint version isnt supported');
         }
-        if (version < 1) {
+        if (!Number.isInteger(version) || version !== 1) {
             throw new Error('Hint version isnt supported');
         }
-        if (hint.version === 1) {
-            try {
-                setHintRaw(loadHintV1(hint.hint));
-            } catch (e) {
-                throw new Error('Failed loading the database from version');
-            }
-        } else {
-            logger.error(`Unknown imported hint version '${hint.version}'`);
-            throw new Error(`Unknown imported hint version '${hint.version}'`);
+        let importedHint;
+        try {
+            importedHint = loadHintV1(hint.hint);
+        } catch (e) {
+            throw new Error('Failed loading the database from version');
         }
+        if (importedHint === null || typeof importedHint !== 'object' || !Number.isFinite(importedHint.hintsLeft)) {
+            throw new Error('Malformed hint data');
+        }
+
+        setServerVersion(tempServerVersion);
+        setDatabaseInfo(foundInfo);
+        await setDataRaw(importedData);
+        setHintRaw(importedHint);
         return true;
     }
 }

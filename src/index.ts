@@ -1,10 +1,10 @@
-import { app, BrowserWindow, crashReporter, Menu, net, protocol, shell } from 'electron';
+import { app, BrowserWindow, crashReporter, Menu, net, protocol, shell, dialog } from 'electron';
 import { createDatabase } from './main/libs/database/recipeStore';
 import debug from 'electron-debug';
 import steamworks from '@ai-zen/steamworks.js';
 import { register } from './main/register';
-import installExtension, { REACT_DEVELOPER_TOOLS } from 'electron-devtools-assembler';
-import { getFolder } from './main/libs/steam';
+import installExtension, { REACT_DEVELOPER_TOOLS } from 'electron-devtools-installer';
+import { APP_ID, getFolder, getSteamworksClient } from './main/libs/steam';
 import path from 'path';
 import logger from 'electron-log/main';
 import util from 'util';
@@ -25,6 +25,16 @@ logger.transports.file.transforms.push(({ message }) => {
 });
 const argv = minimist(process.argv);
 
+
+try {
+    getSteamworksClient();
+} catch (clientError) {
+    // Catch the "Steam is probably not running" error
+    console.error('Steamworks failed to initialize:', clientError);
+    dialog.showErrorBox('Steam Not Running', 'Please launch Steam first.');
+    app.quit();
+    process.exit(0);
+}
 
 logger.transports.file.level = 'info';
 logger.transports.console.level = 'silly';
@@ -209,17 +219,54 @@ app.on('activate', () => {
 app
     .whenReady()
     .then(async () => {
-        protocol.handle('sound', (request) => {
-            return net.fetch('file://' + path.join(__dirname, 'sounds', request.url.slice('sound://'.length)));
-        });
-        protocol.handle('image', (request) => {
-            return net.fetch('file://' + path.join(__dirname, 'images', request.url.slice('image://'.length)));
-        });
-        register();
-        await installExtension(REACT_DEVELOPER_TOOLS);
-        await createLangDatabase();
-        await createDatabase();
-        await restorePurchases();
+        try {
+            try {
+                getSteamworksClient();
+            } catch (clientError) {
+                // Catch the "Steam is probably not running" error
+                console.error('Steamworks failed to initialize:', clientError);
+
+                dialog.showMessageBoxSync({
+                    type: 'error',
+                    title: 'Steam Not Running',
+                    message: 'Please launch Steam first.',
+                    detail: 'Steam must be running and logged in before starting this application.',
+                    buttons: ['OK']
+                });
+
+                app.quit();
+            }
+
+            // Optional: Check if Steam needs to restart your app through the client
+            if (steamworks.restartAppIfNecessary(APP_ID)) {
+                app.quit();
+                return;
+            }
+            protocol.handle('sound', (request) => {
+                return net.fetch('file://' + path.join(__dirname, 'sounds', request.url.slice('sound://'.length)));
+            });
+            protocol.handle('image', (request) => {
+                return net.fetch('file://' + path.join(__dirname, 'images', request.url.slice('image://'.length)));
+            });
+            register();
+            await installExtension(REACT_DEVELOPER_TOOLS);
+            await createLangDatabase();
+            await createDatabase();
+            await restorePurchases();
+        } catch (error) {
+            // Catch the "Steam is probably not running" error
+            console.error('Steamworks failed to initialize:', error);
+
+            dialog.showMessageBoxSync({
+                type: 'error',
+                title: 'Unknown error occurred',
+                message: error instanceof Error ? error.message : String(error),
+                detail: error instanceof Error ? error.message : String(error),
+                buttons: ['OK']
+            });
+
+            app.quit();
+        }
     })
     .catch(console.log);
 
